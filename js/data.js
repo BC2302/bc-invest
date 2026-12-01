@@ -58,7 +58,7 @@ export async function saldosPorLocal(antesDe = null) {
 
 export function transferenciasDoMes(ano, mes) {
   const { inicio, fim } = limitesMes(ano, mes);
-  return db.select('transferencias', `select=id,data,valor,de,para,descricao&data=gte.${inicio}&data=lte.${fim}&order=data.asc,criado_em.asc`).catch(() => []);
+  return db.select('transferencias', `select=id,data,valor,de,para,descricao,diferenca,lancamento_id&data=gte.${inicio}&data=lte.${fim}&order=data.asc,criado_em.asc`).catch(() => []);
 }
 
 export function resumo(lancs) {

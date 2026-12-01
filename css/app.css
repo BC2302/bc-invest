@@ -467,3 +467,4 @@ a:hover { color: var(--silver-hi); }
 .local-nome { display: inline-flex; align-items: center; gap: 6px; }
 .local .stat-value.neg { color: var(--neg); }
 .locais-btn { grid-column: 1 / -1; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.field-label { font-size: 12px; color: var(--muted); margin-bottom: -6px; }

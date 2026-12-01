@@ -284,6 +284,9 @@ export async function renderGastos(root, ctx) {
   }));
   root.querySelectorAll('[data-lanc]').forEach((b) => b.addEventListener('click', () => {
     const l = lancs.find((x) => x.id === b.dataset.lanc);
+    // diferença de uma troca Pix ↔ espécie: abre a transferência
+    const tr = transfs.find((x) => x.lancamento_id === l.id);
+    if (tr) { formTransferencia(recarregar, tr); return; }
     const venc = vencPorLanc.get(l.id);
     // pagamento de conta: abre a conta (para desfazer o pagamento, editar etc.)
     if (venc) painelVencimento(venc, contaPorId.get(venc.conta_id), cats, recarregar, cartoes);
