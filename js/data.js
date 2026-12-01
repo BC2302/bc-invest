@@ -32,9 +32,18 @@ export async function resumoGeral() {
 
 // Quanto sobrou de todos os meses antes de uma data (a "sobra" que passa para o mês seguinte)
 export async function saldoAte(dataISO) {
-  const v = await db.rpc('saldo_ate', { p_data: dataISO });
-  const n = Number(Array.isArray(v) ? Object.values(v[0] || {})[0] : v);
-  return Number.isFinite(n) ? n : null;
+  try {
+    const v = await db.rpc('saldo_ate', { p_data: dataISO });
+    const n = Number(Array.isArray(v) ? Object.values(v[0] || {})[0] : v);
+    if (Number.isFinite(n)) return n;
+  } catch { /* sem a função no banco: calcula aqui */ }
+  // saldo de todos os tempos menos o que foi lançado a partir da data
+  const [geral, depois] = await Promise.all([
+    resumoGeral(),
+    db.select('lancamentos', `select=tipo,valor&data=gte.${dataISO}&limit=100000`),
+  ]);
+  const posterior = depois.reduce((s, l) => s + (l.tipo === 'receita' ? 1 : -1) * Number(l.valor), 0);
+  return Math.round((geral.saldo - posterior) * 100) / 100;
 }
 
 export function resumo(lancs) {
