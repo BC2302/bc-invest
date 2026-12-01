@@ -443,3 +443,21 @@ a:hover { color: var(--silver-hi); }
 .pizza-svg circle, .stack span { cursor: pointer; }
 .graf-dica { margin: 0; color: var(--muted-2); }
 .cat-itens .item { cursor: default; }
+
+/* ---------- Faturas do cartão (aba Cartão em Despesas) ---------- */
+.abas-desp { margin-bottom: 4px; }
+[data-painel] { display: flex; flex-direction: column; gap: 12px; }
+[data-painel][hidden] { display: none !important; }
+.fatura { border: 1px solid var(--line-2); background: var(--surface); }
+.fatura-head { display: flex; align-items: center; gap: 12px; padding: 12px; cursor: pointer; list-style: none; }
+.fatura-head::-webkit-details-marker { display: none; }
+.fatura-head::after { content: '▾'; color: var(--muted); font-size: 12px; transition: transform .15s; }
+.fatura[open] > .fatura-head::after { transform: rotate(180deg); }
+.fatura-head:hover .item-title { color: var(--silver-hi); }
+.fatura > .list { padding: 0 12px; border-top: 1px solid var(--line-2); }
+.fatura-acoes { padding: 12px; }
+.fatura-acoes .btn { width: 100%; }
+.saldo-det { margin: 0; text-align: center; line-height: 1.5; }
+.saldo-det strong { font-weight: 600; color: var(--text-2); }
+.saldo-det strong.pos { color: var(--pos); }
+.saldo-det strong.neg { color: var(--neg); }

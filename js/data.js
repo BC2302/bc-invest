@@ -30,6 +30,13 @@ export async function resumoGeral() {
   return { receitas, despesas, saldo: receitas - despesas };
 }
 
+// Quanto sobrou de todos os meses antes de uma data (a "sobra" que passa para o mês seguinte)
+export async function saldoAte(dataISO) {
+  const v = await db.rpc('saldo_ate', { p_data: dataISO });
+  const n = Number(Array.isArray(v) ? Object.values(v[0] || {})[0] : v);
+  return Number.isFinite(n) ? n : null;
+}
+
 export function resumo(lancs) {
   let receitas = 0; let despesas = 0;
   for (const l of lancs) {

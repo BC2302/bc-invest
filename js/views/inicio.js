@@ -3,6 +3,7 @@ import * as data from '../data.js';
 import { esc, brl, brlParts, icon, tabbar, nomeMes, dataLonga, limitesMes, secao, estaOculto, botaoOcultar } from '../ui.js';
 import { situacao, nomeVencimento, previaHTML } from './contas.js';
 import { calcularUso } from '../cartao.js';
+import { agruparFaturas, linhaFatura } from '../faturas.js';
 
 const DICAS = [
   'Antes de investir no longo prazo, monte sua reserva de emergência: o recomendado costuma ser de 6 a 12 meses do seu custo de vida.',
@@ -42,7 +43,7 @@ export async function renderInicio(root, ctx) {
     data.lancamentosDoMes(hoje.getFullYear(), hoje.getMonth()),
     data.metas(),
     data.resumoGeral(),
-    data.proximosVencimentos().catch(() => []),
+    data.proximosVencimentos(7, 60).catch(() => []),
     data.totalEmAbertoAte(limitesMes(hoje.getFullYear(), hoje.getMonth()).fim).catch(() => null),
     data.dadosCartoes().catch(() => null),
   ]);
@@ -55,6 +56,19 @@ export async function renderInicio(root, ctx) {
   const [inteiro, cents] = brlParts(geral.saldo);
   const mesAtual = nomeMes(hoje.getFullYear(), hoje.getMonth()).split(' ')[0];
   const mask = (txt) => (ocultar ? '•••••' : txt);
+  // Contas a vencer: as do cartão aparecem juntas como uma fatura
+  const { faturas, outras } = agruparFaturas(proximos, new Map((cartoesDados?.contas || []).map((c) => [c.id, c])), cartoesDados?.cartoes || []);
+  const aVencer = [
+    ...faturas.map((f) => ({ ordem: f.vencimento, html: linhaFatura(f, { botao: false, mask }) })),
+    ...outras.map((v) => {
+      const st = situacao(v);
+      return { ordem: v.vencimento, html: `<a class="item" href="#/gastos" style="text-decoration:none">
+          <span class="item-icon ${st.cls}">${icon('calendar', 18, 'currentColor', 1.6)}</span>
+          <span class="item-body"><span class="item-title">${esc(nomeVencimento(v))}</span><span class="item-sub">${dataLonga(v.vencimento)}</span></span>
+          <span class="item-right"><span class="item-value">${mask(brl(v.valor))}</span><span class="chip ${st.cls}">${st.txt}</span></span>
+        </a>` };
+    }),
+  ].sort((a, b) => (a.ordem < b.ordem ? -1 : a.ordem > b.ordem ? 1 : 0)).slice(0, 4);
 
   root.innerHTML = `<main class="screen">
     <header class="topbar">
@@ -95,14 +109,8 @@ export async function renderInicio(root, ctx) {
       </a>` : ''}
     </section>
 
-    ${proximos.length ? secao('inicio-vencer', 'Contas a vencer', `<div class="list">${proximos.map((v) => {
-        const st = situacao(v);
-        return `<a class="item" href="#/gastos" style="text-decoration:none">
-          <span class="item-icon ${st.cls}">${icon('calendar', 18, 'currentColor', 1.6)}</span>
-          <span class="item-body"><span class="item-title">${esc(nomeVencimento(v))}</span><span class="item-sub">${dataLonga(v.vencimento)}</span></span>
-          <span class="item-right"><span class="item-value">${mask(brl(v.valor))}</span><span class="chip ${st.cls}">${st.txt}</span></span>
-        </a>`;
-      }).join('')}</div>`, { info: '<a class="link-btn" href="#/gastos">Ver todas</a>' }) : ''}
+    ${aVencer.length ? secao('inicio-vencer', 'Contas a vencer', `<div class="list">${aVencer.map((x) => x.html).join('')}</div>`,
+      { info: '<a class="link-btn" href="#/gastos">Ver todas</a>' }) : ''}
 
     ${secao('inicio-sistemas', 'Seus sistemas', `<div class="systems">
         ${SISTEMAS.map((s) => (s.id
@@ -125,6 +133,10 @@ export async function renderInicio(root, ctx) {
     </section>
   </main>${tabbar('inicio')}`;
 
+  root.querySelectorAll('[data-fatura]').forEach((b) => b.addEventListener('click', () => {
+    try { localStorage.setItem('bcinvest.gastos.aba', 'cartao'); } catch { /* ok */ }
+    location.hash = '#/gastos';
+  }));
   root.querySelector('#olho').addEventListener('click', () => {
     ocultar = !ocultar;
     try { localStorage.setItem('bcinvest.ocultar', ocultar ? '1' : '0'); } catch { /* ok */ }

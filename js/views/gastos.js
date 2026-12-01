@@ -5,6 +5,7 @@ import { cartaoAvisos } from '../push.js';
 import { somaPorCategoria, barrasCategoria } from '../graficos.js';
 import { opcoesCartao, vencimentoDaFatura, lerPagamento, nomePagamento } from '../cartao.js';
 import { formParcelarLancamento } from '../parcelas.js';
+import { agruparFaturas, linhaFatura, blocoFatura, ligarFaturas } from '../faturas.js';
 import { opcoesCategoria, campoNovaCategoria, ligarNovaCategoria, resolverCategoria } from '../categoria.js';
 import { situacao, nomeVencimento, painelVencimento, previaHTML, formReceber, ehReceita, REPETICAO } from './contas.js';
 import {
@@ -22,12 +23,15 @@ export async function renderGastos(root, ctx) {
   const mesAtual = ano === hoje.getFullYear() && mes === hoje.getMonth();
   const futuroOuAtual = ano > hoje.getFullYear() || (ano === hoje.getFullYear() && mes >= hoje.getMonth());
   const fimMes = limitesMes(ano, mes).fim;
-  const [cats, contas, lancs, vencsMes, atrasadas, geral, aberto, cartoes] = await Promise.all([
+  const proxAno = mes === 11 ? ano + 1 : ano; const proxMes = (mes + 1) % 12;
+  const [cats, contas, lancs, vencsMes, atrasadas, geral, aberto, cartoes, vencsProx, anterior] = await Promise.all([
     data.categorias(), data.contas(), data.lancamentosDoMes(ano, mes), data.vencimentosDoMes(ano, mes),
     mesAtual ? data.vencimentosAtrasados() : Promise.resolve([]),
     futuroOuAtual ? data.resumoGeral().catch(() => null) : null,
     futuroOuAtual ? data.totalEmAbertoAte(fimMes).catch(() => null) : null,
     data.cartoes().catch(() => []),
+    data.vencimentosDoMes(proxAno, proxMes).catch(() => []),
+    data.saldoAte(limitesMes(ano, mes).inicio).catch(() => null),
   ]);
   const nomeCartao = new Map(cartoes.map((c) => [c.id, c.nome]));
   // contas pagas cujo pagamento caiu neste mês (para ligar o lançamento à conta)
@@ -42,12 +46,33 @@ export async function renderGastos(root, ctx) {
 
   // A pagar: atrasadas de meses anteriores (só no mês atual) + em aberto do mês
   const emAberto = [...atrasadas.filter((v) => v.vencimento < inicio), ...vencsMes.filter((v) => !v.pago_em)];
-  const aPagar = emAberto.filter((v) => !ehReceita(v));
+  // Faturas do cartão: cobranças do cartão (deste mês, atrasadas, pagas neste mês e a próxima fatura) agrupadas
+  const ehDoCartao = (v) => !ehReceita(v) && !!contaPorId.get(v.conta_id)?.cartao_id;
+  const { faturas } = agruparFaturas([
+    ...atrasadas.filter((v) => v.vencimento < inicio), ...vencsMes, ...pagas,
+    ...vencsProx.filter((v) => !v.pago_em),
+  ].filter(ehDoCartao), contaPorId, cartoes);
+  const fimProx = limitesMes(proxAno, proxMes).fim;
+  const faturasAba = faturas.filter((f) => f.vencimento <= fimProx && (!f.paga || f.vencimento >= inicio || f.pagos.some((v) => vencPorLanc.has(v.lancamento_id))));
+  const faturasAPagar = faturas.filter((f) => !f.paga && f.vencimento <= fimMes);
+  const aPagar = emAberto.filter((v) => !ehReceita(v) && !ehDoCartao(v));
   // A receber: receitas previstas (ex.: salário) que ainda não caíram
   const aReceber = emAberto.filter(ehReceita);
   const totalAReceber = aReceber.reduce((s, v) => s + Number(v.valor), 0);
-  const totalAPagar = aPagar.reduce((s, v) => s + Number(v.valor), 0);
-  const [inteiro, cents] = brlParts(r.saldo);
+  const totalAPagar = aPagar.reduce((s, v) => s + Number(v.valor), 0) + faturasAPagar.reduce((s, f) => s + f.totalAberto, 0);
+  const qtdAPagar = aPagar.length + faturasAPagar.length;
+  // Sobra: o que sobrou dos meses anteriores passa para este mês; mês que já acabou fica "fechado"
+  const mesPassado = ano < hoje.getFullYear() || (ano === hoje.getFullYear() && mes < hoje.getMonth());
+  const comSobra = anterior != null;
+  const saldoFinal = comSobra ? anterior + r.saldo : r.saldo;
+  const [inteiro, cents] = brlParts(saldoFinal);
+  const nomeCurto = (y, m) => nomeMes(y, m).split(' ')[0].toLowerCase();
+  const antAno = mes === 0 ? ano - 1 : ano; const antMes = (mes + 11) % 12;
+  const rotuloSaldo = mesPassado ? `Mês fechado · ${saldoFinal < 0 ? 'faltou' : 'sobrou'}` : 'Saldo do mês';
+  const detalheSaldo = !comSobra ? '' : `<p class="small saldo-det">${Math.abs(anterior) >= 0.005
+      ? `${anterior < 0 ? 'Faltou' : 'Sobrou'} de ${nomeCurto(antAno, antMes)}: <strong class="${anterior < 0 ? 'neg' : 'pos'}">${anterior < 0 ? '−' : '+'} ${brl(Math.abs(anterior))}</strong> · `
+      : ''}Resultado do mês: <strong class="${r.saldo < 0 ? 'neg' : ''}">${brl(r.saldo)}</strong>${mesPassado
+      ? `<br>${saldoFinal < 0 ? 'A falta passou' : 'A sobra passou'} para ${nomeCurto(proxAno, proxMes)}.` : ''}</p>`;
 
   // Gasto por categoria de despesa (orçamento)
   const gasto = new Map();
@@ -75,7 +100,7 @@ export async function renderGastos(root, ctx) {
     </div>`;
   }).join('') : '<div class="empty">Defina limites mensais para suas categorias e acompanhe aqui quanto já gastou.</div>';
 
-  const aPagarHTML = aPagar.length ? `<div class="list">${aPagar.map((v) => {
+  const aPagarHTML = qtdAPagar ? `<div class="list">${faturasAPagar.map((f) => linhaFatura(f)).join('')}${aPagar.map((v) => {
     const st = situacao(v);
     const conta = contaPorId.get(v.conta_id);
     const cat = catPorId.get(v.categoria_id);
@@ -118,18 +143,51 @@ export async function renderGastos(root, ctx) {
   };
   // Receitas juntas e despesas juntas, cada grupo em ordem de data (dia 1, 2, 3…)
   const emOrdem = [...lancs].reverse().sort((a, b) => (a.data < b.data ? -1 : a.data > b.data ? 1 : 0));
+  // Pagamentos de fatura deste mês viram uma linha só ("Fatura Nubank"); o detalhe fica na aba Cartão
+  const lancDeFatura = new Set();
+  const faturasPagasNoMes = [];
+  for (const f of faturas) {
+    const aqui = f.pagos.filter((v) => vencPorLanc.has(v.lancamento_id));
+    if (!aqui.length) continue;
+    aqui.forEach((v) => lancDeFatura.add(v.lancamento_id));
+    faturasPagasNoMes.push({ f, valor: aqui.reduce((t, v) => t + Number(v.valor), 0), data: aqui.map((v) => v.pago_em).sort().pop() });
+  }
+  const linhaFaturaPaga = ({ f, valor, data: d }) => `<button class="item" type="button" data-ver-fatura="${esc(f.chave)}">
+      <span class="item-icon neg">${icon('card', 18, 'currentColor', 1.6)}</span>
+      <span class="item-body"><span class="item-title">Fatura ${esc(f.cartao.nome)}</span>
+      <span class="item-sub">${dataCurta(d)} · fatura paga · ${f.pagos.length} ${f.pagos.length === 1 ? 'item' : 'itens'}</span></span>
+      <span class="item-value">− ${brl(valor)}</span>
+    </button>`;
   const grupo = (tipo, titulo) => {
-    const ls = emOrdem.filter((l) => l.tipo === tipo);
-    if (!ls.length) return '';
-    const total = ls.reduce((t, l) => t + Number(l.valor), 0);
-    return secao(`gastos-${tipo}s`, titulo, `<div class="list">${ls.map(itemLanc).join('')}</div>`, {
+    const ls = emOrdem.filter((l) => l.tipo === tipo && !lancDeFatura.has(l.id));
+    const extras = tipo === 'despesa' ? faturasPagasNoMes : [];
+    const comAba = tipo === 'despesa' && faturasAba.length;
+    if (!ls.length && !extras.length && !comAba) return '';
+    const total = ls.reduce((t, l) => t + Number(l.valor), 0) + extras.reduce((t, x) => t + x.valor, 0);
+    const lista = ls.length || extras.length
+      ? `<div class="list">${extras.map(linhaFaturaPaga).join('')}${ls.map(itemLanc).join('')}</div>`
+      : '<div class="empty">Nenhuma despesa paga neste mês ainda.</div>';
+    let corpo = lista;
+    if (comAba) {
+      const aba = abaDespesas();
+      const qAberto = faturasAba.filter((f) => !f.paga).length;
+      corpo = `<div class="segmented abas-desp" role="tablist" aria-label="Despesas">
+          <button type="button" role="tab" data-aba="pagas" aria-selected="${aba === 'pagas'}">Pagas</button>
+          <button type="button" role="tab" data-aba="cartao" aria-selected="${aba === 'cartao'}">Cartão${qAberto ? ` (${qAberto})` : ''}</button>
+        </div>
+        <div data-painel="pagas"${aba === 'pagas' ? '' : ' hidden'}>${lista}</div>
+        <div data-painel="cartao"${aba === 'cartao' ? '' : ' hidden'}>
+          <p class="fine" style="margin:0">Compras e parcelas do cartão, separadas por fatura. O saldo só desconta quando você paga a fatura.</p>
+          ${faturasAba.map((f, i) => blocoFatura(f, { aberto: i === faturasAba.findIndex((x) => !x.paga), nomeCat: (v) => catPorId.get(v.categoria_id)?.nome })).join('')}
+        </div>`;
+    }
+    return secao(`gastos-${tipo}s`, titulo, corpo, {
       sub: true, attrs: `data-grupo="${tipo}"`,
-      info: `<span class="small ${tipo === 'receita' ? 'pos' : 'neg'}">${ls.length} · ${brl(total)}</span>`,
+      info: `<span class="small ${tipo === 'receita' ? 'pos' : 'neg'}">${ls.length + extras.length ? `${ls.length + extras.length} · ${brl(total)}` : ''}</span>`,
     });
   };
-  const lancHTML = lancs.length
-    ? grupo('receita', 'Receitas') + grupo('despesa', 'Despesas')
-    : '<div class="empty">Nada pago ou recebido neste mês ainda.</div>';
+  const gruposHTML = grupo('receita', 'Receitas') + grupo('despesa', 'Despesas');
+  const lancHTML = gruposHTML || '<div class="empty">Nada pago ou recebido neste mês ainda.</div>';
 
   root.innerHTML = `<main class="screen">
     ${topbar('Gastos', { right: `<button class="icon-btn" type="button" id="novo-top" aria-label="Novo lançamento">${icon('plus')}</button>` })}
@@ -140,8 +198,9 @@ export async function renderGastos(root, ctx) {
     </div>
 
     <section class="card center" aria-label="Resumo do mês">
-      <div class="result-box"><span class="eyebrow">Saldo do mês</span>
-      <span class="big-number${r.saldo < 0 ? ' neg' : ''}">${esc(inteiro)}<span class="cents">${esc(cents)}</span></span></div>
+      <div class="result-box"><span class="eyebrow">${rotuloSaldo}</span>
+      <span class="big-number${saldoFinal < 0 ? ' neg' : ''}">${esc(inteiro)}<span class="cents">${esc(cents)}</span></span>
+      ${detalheSaldo}</div>
       <div class="grid-3">
         <div class="stat boxed"><span class="stat-label">Receitas</span><span class="stat-value pos">${brl(r.receitas)}</span></div>
         <div class="stat boxed"><span class="stat-label">Pagas</span><span class="stat-value neg">${brl(r.despesas)}</span></div>
@@ -159,7 +218,7 @@ export async function renderGastos(root, ctx) {
       { info: `<span class="small pos">${aReceber.length} · ${brl(totalAReceber)}</span>` }) : ''}
 
     ${secao('gastos-apagar', 'A pagar', aPagarHTML,
-      { info: `<span class="small">${aPagar.length ? `${aPagar.length} · ${brl(totalAPagar)}` : ''}</span>` })}
+      { info: `<span class="small">${qtdAPagar ? `${qtdAPagar} · ${brl(totalAPagar)}` : ''}</span>` })}
 
     ${secao('gastos-grafico', 'Gastos do mês',
       barrasCategoria(somaPorCategoria(lancs, 'despesa', cats), { tipo: 'despesa', vazio: 'Nenhuma despesa paga neste mês ainda.' }),
@@ -180,7 +239,24 @@ export async function renderGastos(root, ctx) {
   root.querySelector('#novo').addEventListener('click', () => formLancamento(null, cats, recarregar, cartoes));
   root.querySelector('#novo-top').addEventListener('click', () => formLancamento(null, cats, recarregar, cartoes));
 
-  const todasVencs = [...aPagar, ...aReceber, ...pagas];
+  const todasVencs = [...aPagar, ...aReceber, ...pagas, ...faturas.flatMap((f) => f.itens)];
+  const mostrarAba = (aba, chave) => {
+    salvarAba(aba);
+    root.querySelectorAll('[data-aba]').forEach((x) => x.setAttribute('aria-selected', String(x.dataset.aba === aba)));
+    root.querySelectorAll('[data-painel]').forEach((x) => { x.hidden = x.dataset.painel !== aba; });
+    if (chave) {
+      const det = [...root.querySelectorAll('details.fatura')].find((d) => d.querySelector(`[data-pagar-fatura="${CSS.escape(chave)}"], [data-desfazer-fatura="${CSS.escape(chave)}"]`));
+      if (det) { det.open = true; det.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    }
+  };
+  root.querySelectorAll('[data-aba]').forEach((b) => b.addEventListener('click', () => mostrarAba(b.dataset.aba)));
+  root.querySelectorAll('[data-ver-fatura]').forEach((b) => b.addEventListener('click', () => mostrarAba('cartao', b.dataset.verFatura)));
+  // tocar numa fatura em "A pagar": mostra os itens dela na aba Cartão
+  ligarFaturas(root, faturas, recarregar, (f) => {
+    const sec = root.querySelector('[data-grupo="despesa"]');
+    if (sec?.classList.contains('fechado')) sec.querySelector('[data-rec-btn]')?.click();
+    mostrarAba('cartao', f.chave);
+  });
   root.querySelectorAll('[data-venc]').forEach((b) => b.addEventListener('click', () => {
     const v = todasVencs.find((x) => x.id === b.dataset.venc);
     painelVencimento(v, contaPorId.get(v.conta_id), cats, recarregar, cartoes);
@@ -203,6 +279,10 @@ export async function renderGastos(root, ctx) {
     else formLancamento(l, cats, recarregar, cartoes);
   }));
 }
+
+const CHAVE_ABA = 'bcinvest.gastos.aba';
+function abaDespesas() { try { return localStorage.getItem(CHAVE_ABA) === 'cartao' ? 'cartao' : 'pagas'; } catch { return 'pagas'; } }
+function salvarAba(a) { try { localStorage.setItem(CHAVE_ABA, a); } catch { /* ok */ } }
 
 function dataPadrao() {
   if (ano === hoje.getFullYear() && mes === hoje.getMonth()) return hojeISO();
@@ -275,7 +355,9 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
       const naFatura = tipo === 'despesa' && situ === 'apagar' && !lanc;
       ajudaCartao.textContent = naFatura
         ? { unica: `Ocupa o limite do ${cartaoSel.nome} até você marcar como paga.`, mensal: `A cobrança de cada mês ocupa o limite do ${cartaoSel.nome} até ser marcada como paga.`, parcelada: `As parcelas em aberto ocupam o limite do ${cartaoSel.nome} até cada uma ser marcada como paga.` }[rep]
-        : `Ocupa o limite do ${cartaoSel.nome} até o vencimento da fatura${/^\d{4}-\d{2}-\d{2}$/.test(form.data.value) ? ` (${dataLonga(vencimentoDaFatura(form.data.value, cartaoSel.dia_fechamento, cartaoSel.dia_vencimento))})` : ''}.`;
+        : lanc
+          ? `Ocupa o limite do ${cartaoSel.nome} até o vencimento da fatura${/^\d{4}-\d{2}-\d{2}$/.test(form.data.value) ? ` (${dataLonga(vencimentoDaFatura(form.data.value, cartaoSel.dia_fechamento, cartaoSel.dia_vencimento))})` : ''}.`
+          : `Vai para a fatura do ${cartaoSel.nome}${/^\d{4}-\d{2}-\d{2}$/.test(form.data.value) ? ` que vence em ${dataLonga(vencimentoDaFatura(form.data.value, cartaoSel.dia_fechamento, cartaoSel.dia_vencimento))}` : ''}. O saldo só desconta quando você pagar a fatura.`;
     }
     if (lanc) return;
     const rec = tipo === 'receita';
@@ -305,7 +387,9 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
       mensal: `Repete todo mês${dia ? ` no dia ${dia}` : ''}, até você parar de repetir.`,
       parcelada: `Uma parcela por mês${dia ? `, sempre no dia ${dia}` : ''}.`,
     }[rep];
-    form.querySelector('#salvar').textContent = !apagar ? 'Adicionar' : rec ? 'Salvar receita a receber' : 'Salvar conta a pagar';
+    const compraCartao = !apagar && !!cartaoSel;
+    if (compraCartao) form.querySelector('#lbl-data').textContent = 'Data da compra';
+    form.querySelector('#salvar').textContent = compraCartao ? 'Adicionar à fatura' : !apagar ? 'Adicionar' : rec ? 'Salvar receita a receber' : 'Salvar conta a pagar';
   };
 
   sheet.querySelectorAll('[data-tipo]').forEach((b) => b.addEventListener('click', () => {
@@ -346,6 +430,16 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
     try {
       await busy(form.querySelector('button[type=submit]'), async () => {
         const categoria = await resolverCategoria(form, cats, tipo);
+        // compra no cartão: entra na fatura (como conta a pagar no vencimento dela)
+        const cartaoCompra = !lanc && !apagar && pag.cartao_id ? cartoes.find((c) => c.id === pag.cartao_id) : null;
+        if (cartaoCompra) {
+          const venc = vencimentoDaFatura(dataISO, cartaoCompra.dia_fechamento, cartaoCompra.dia_vencimento);
+          const id = await db.rpc('criar_conta', {
+            p_descricao: descricao, p_valor: valor, p_categoria: categoria, p_repeticao: 'unica', p_inicio: venc, p_parcelas: null, p_tipo: 'despesa',
+          });
+          if (id) await db.update('contas', id, pag);
+          return id;
+        }
         if (apagar) {
           const id = await db.rpc('criar_conta', {
             p_descricao: descricao, p_valor: valor, p_categoria: categoria, p_repeticao: rep, p_inicio: dataISO, p_parcelas: parcelas, p_tipo: tipo,
@@ -357,7 +451,8 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
         return lanc ? db.update('lancamentos', lanc.id, row) : db.insert('lancamentos', row);
       });
       closeSheet();
-      toast(lanc ? 'Lançamento atualizado.' : apagar ? (tipo === 'receita' ? 'Receita a receber cadastrada.' : 'Conta a pagar cadastrada.') : 'Lançamento adicionado.');
+      const cc = !lanc && !apagar && pag.cartao_id ? cartoes.find((c) => c.id === pag.cartao_id) : null;
+      toast(cc ? `Compra adicionada à fatura do ${cc.nome}.` : lanc ? 'Lançamento atualizado.' : apagar ? (tipo === 'receita' ? 'Receita a receber cadastrada.' : 'Conta a pagar cadastrada.') : 'Lançamento adicionado.');
       recarregar();
     } catch (ex) { falha(ex.message?.startsWith('Informe') ? ex.message : mensagemErro(ex)); }
   });
