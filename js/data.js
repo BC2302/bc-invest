@@ -46,6 +46,21 @@ export async function saldoAte(dataISO) {
   return Math.round((geral.saldo - posterior) * 100) / 100;
 }
 
+// Onde está o dinheiro: em espécie e na conta (Pix). null se as transferências ainda não existem no banco.
+export async function saldosPorLocal(antesDe = null) {
+  try {
+    const rows = await db.rpc('saldos_por_local', antesDe ? { p_ate: antesDe } : {});
+    const r = Array.isArray(rows) ? rows[0] : rows;
+    if (!r) return null;
+    return { especie: Number(r.especie) || 0, conta: Number(r.conta) || 0 };
+  } catch { return null; }
+}
+
+export function transferenciasDoMes(ano, mes) {
+  const { inicio, fim } = limitesMes(ano, mes);
+  return db.select('transferencias', `select=id,data,valor,de,para,descricao&data=gte.${inicio}&data=lte.${fim}&order=data.asc,criado_em.asc`).catch(() => []);
+}
+
 export function resumo(lancs) {
   let receitas = 0; let despesas = 0;
   for (const l of lancs) {

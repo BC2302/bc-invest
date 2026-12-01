@@ -3,7 +3,8 @@ import * as data from '../data.js';
 import { db, mensagemErro } from '../supa.js';
 import { cartaoAvisos } from '../push.js';
 import { somaPorCategoria, barrasCategoria } from '../graficos.js';
-import { opcoesCartao, vencimentoDaFatura, lerPagamento, nomePagamento } from '../cartao.js';
+import { opcoesCartao, opcoesRecebimento, vencimentoDaFatura, lerPagamento, nomePagamento } from '../cartao.js';
+import { linhaLocais, itemTransferencia, formTransferencia } from '../transferencias.js';
 import { formParcelarLancamento } from '../parcelas.js';
 import { agruparFaturas, linhaFatura, blocoFatura, ligarFaturas } from '../faturas.js';
 import { opcoesCategoria, campoNovaCategoria, ligarNovaCategoria, resolverCategoria } from '../categoria.js';
@@ -24,7 +25,7 @@ export async function renderGastos(root, ctx) {
   const futuroOuAtual = ano > hoje.getFullYear() || (ano === hoje.getFullYear() && mes >= hoje.getMonth());
   const fimMes = limitesMes(ano, mes).fim;
   const proxAno = mes === 11 ? ano + 1 : ano; const proxMes = (mes + 1) % 12;
-  const [cats, contas, lancs, vencsMes, atrasadas, geral, aberto, cartoes, vencsProx, anterior] = await Promise.all([
+  const [cats, contas, lancs, vencsMes, atrasadas, geral, aberto, cartoes, vencsProx, anterior, locais, transfs] = await Promise.all([
     data.categorias(), data.contas(), data.lancamentosDoMes(ano, mes), data.vencimentosDoMes(ano, mes),
     mesAtual ? data.vencimentosAtrasados() : Promise.resolve([]),
     futuroOuAtual ? data.resumoGeral().catch(() => null) : null,
@@ -32,7 +33,10 @@ export async function renderGastos(root, ctx) {
     data.cartoes().catch(() => []),
     data.vencimentosDoMes(proxAno, proxMes).catch(() => []),
     data.saldoAte(limitesMes(ano, mes).inicio).catch(() => null),
+    data.saldosPorLocal(limitesMes(proxAno, proxMes).inicio),
+    data.transferenciasDoMes(ano, mes),
   ]);
+  transfAtivas = locais != null;
   const nomeCartao = new Map(cartoes.map((c) => [c.id, c.nome]));
   // contas pagas cujo pagamento caiu neste mês (para ligar o lançamento à conta)
   const pagas = lancs.length ? await data.vencimentosPorLancamento(lancs.map((l) => l.id)) : [];
@@ -186,7 +190,10 @@ export async function renderGastos(root, ctx) {
       info: `<span class="small ${tipo === 'receita' ? 'pos' : 'neg'}">${ls.length + extras.length ? `${ls.length + extras.length} · ${brl(total)}` : ''}</span>`,
     });
   };
-  const gruposHTML = grupo('receita', 'Receitas') + grupo('despesa', 'Despesas');
+  const transfHTML = transfs.length ? secao('gastos-transf', 'Transferências', `<div class="list">${transfs.map(itemTransferencia).join('')}</div>`, {
+    sub: true, info: `<span class="small">${transfs.length}</span>`,
+  }) : '';
+  const gruposHTML = grupo('receita', 'Receitas') + grupo('despesa', 'Despesas') + transfHTML;
   const lancHTML = gruposHTML || '<div class="empty">Nada pago ou recebido neste mês ainda.</div>';
 
   root.innerHTML = `<main class="screen">
@@ -200,7 +207,7 @@ export async function renderGastos(root, ctx) {
     <section class="card center" aria-label="Resumo do mês">
       <div class="result-box"><span class="eyebrow">${rotuloSaldo}</span>
       <span class="big-number${saldoFinal < 0 ? ' neg' : ''}">${esc(inteiro)}<span class="cents">${esc(cents)}</span></span>
-      ${detalheSaldo}</div>
+      ${detalheSaldo}${linhaLocais(locais)}</div>
       <div class="grid-3">
         <div class="stat boxed"><span class="stat-label">Receitas</span><span class="stat-value pos">${brl(r.receitas)}</span></div>
         <div class="stat boxed"><span class="stat-label">Pagas</span><span class="stat-value neg">${brl(r.despesas)}</span></div>
@@ -238,6 +245,10 @@ export async function renderGastos(root, ctx) {
   root.querySelector('#mes-prox').addEventListener('click', () => { if (++mes > 11) { mes = 0; ano++; } recarregar(); });
   root.querySelector('#novo').addEventListener('click', () => formLancamento(null, cats, recarregar, cartoes));
   root.querySelector('#novo-top').addEventListener('click', () => formLancamento(null, cats, recarregar, cartoes));
+  root.querySelectorAll('[data-transferir]').forEach((b) => b.addEventListener('click', () => formTransferencia(recarregar, null, { dataPadrao: dataPadrao() })));
+  root.querySelectorAll('[data-transf]').forEach((b) => b.addEventListener('click', () => {
+    const t = transfs.find((x) => x.id === b.dataset.transf); if (t) formTransferencia(recarregar, t);
+  }));
 
   const todasVencs = [...aPagar, ...aReceber, ...pagas, ...faturas.flatMap((f) => f.itens)];
   const mostrarAba = (aba, chave) => {
@@ -280,6 +291,7 @@ export async function renderGastos(root, ctx) {
   }));
 }
 
+let transfAtivas = false; // as transferências só aparecem depois que a tabela existe no banco
 const CHAVE_ABA = 'bcinvest.gastos.aba';
 function abaDespesas() { try { return localStorage.getItem(CHAVE_ABA) === 'cartao' ? 'cartao' : 'pagas'; } catch { return 'pagas'; } }
 function salvarAba(a) { try { localStorage.setItem(CHAVE_ABA, a); } catch { /* ok */ } }
@@ -300,9 +312,10 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
 
   const sheet = openSheet(lanc ? 'Editar lançamento' : 'Novo', `
     <form class="form" novalidate>
-      <div class="segmented" role="group" aria-label="Tipo">
+      <div class="segmented${lanc || !transfAtivas ? '' : ' three'}" role="group" aria-label="Tipo">
         <button type="button" data-tipo="despesa" aria-pressed="${tipo === 'despesa'}">Despesa</button>
         <button type="button" data-tipo="receita" aria-pressed="${tipo === 'receita'}">Receita</button>
+        ${lanc || !transfAtivas ? '' : '<button type="button" id="ir-transf">Transferir</button>'}
       </div>
       ${lanc ? '' : `<div class="segmented" role="group" aria-label="Situação" id="grp-situ">
         <button type="button" data-situ="pago" aria-pressed="true">Já paguei</button>
@@ -329,8 +342,8 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
           <input name="data" type="date" value="${esc(lanc?.data || dataPadrao())}" required></label>
       </div>
       ${campoNovaCategoria()}
-      <label class="field" id="campo-cartao">Forma de pagamento
-        <select name="cartao">${opcoesCartao(cartoes, lanc?.cartao_id, lanc?.forma_pagamento)}</select></label>
+      <label class="field" id="campo-cartao"><span id="lbl-pag">${tipo === 'receita' ? 'Recebido em' : 'Forma de pagamento'}</span>
+        <select name="cartao">${tipo === 'receita' ? opcoesRecebimento(lanc?.forma_pagamento) : opcoesCartao(cartoes, lanc?.cartao_id, lanc?.forma_pagamento)}</select></label>
       <p class="fine" id="cartao-ajuda" hidden></p>
       <p class="form-error" role="alert" hidden></p>
       <button class="btn" type="submit" id="salvar">${lanc ? 'Salvar alterações' : 'Adicionar'}</button>
@@ -346,8 +359,6 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
 
   const ajustar = () => {
     sheet.querySelectorAll('[data-tipo]').forEach((x) => x.setAttribute('aria-pressed', String(x.dataset.tipo === tipo)));
-    const campoCartao = form.querySelector('#campo-cartao');
-    if (campoCartao) campoCartao.hidden = tipo !== 'despesa';
     const cartaoSel = tipo === 'despesa' ? cartoes.find((c) => c.id === form.cartao?.value) : null;
     const ajudaCartao = form.querySelector('#cartao-ajuda');
     ajudaCartao.hidden = !cartaoSel;
@@ -393,11 +404,16 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
   };
 
   sheet.querySelectorAll('[data-tipo]').forEach((b) => b.addEventListener('click', () => {
+    if (tipo !== b.dataset.tipo) {
+      form.cartao.innerHTML = b.dataset.tipo === 'receita' ? opcoesRecebimento(null) : opcoesCartao(cartoes, null, null);
+      form.querySelector('#lbl-pag').textContent = b.dataset.tipo === 'receita' ? 'Recebido em' : 'Forma de pagamento';
+    }
     tipo = b.dataset.tipo;
     form.categoria.innerHTML = opcoes(tipo);
     atualizarCat();
     ajustar();
   }));
+  sheet.querySelector('#ir-transf')?.addEventListener('click', () => formTransferencia(recarregar, null, { dataPadrao: dataPadrao() }));
   sheet.querySelectorAll('[data-situ]').forEach((b) => b.addEventListener('click', () => { situ = b.dataset.situ; ajustar(); }));
   sheet.querySelectorAll('[data-rep]').forEach((b) => b.addEventListener('click', () => { rep = b.dataset.rep; ajustar(); }));
   form.data.addEventListener('change', ajustar);
@@ -421,7 +437,8 @@ function formLancamento(lanc, cats, recarregar, cartoes = []) {
     const dataISO = form.data.value;
     const apagar = !lanc && situ === 'apagar';
     const parcelas = apagar && rep === 'parcelada' ? Number(form.parcelas.value) : null;
-    const pag = tipo === 'despesa' ? lerPagamento(form.cartao?.value) : lerPagamento('');
+    const pag = tipo === 'despesa' ? lerPagamento(form.cartao?.value)
+      : { cartao_id: null, forma_pagamento: form.cartao?.value === 'dinheiro' ? 'dinheiro' : 'pix' };
     if (!(valor > 0)) return falha('Informe um valor maior que zero.');
     if (valor > 999999999999) return falha('Valor muito alto.');
     if (!descricao) return falha('Informe uma descrição.');

@@ -4,6 +4,7 @@ import { esc, brl, brlParts, icon, tabbar, nomeMes, dataLonga, limitesMes, secao
 import { situacao, nomeVencimento, previaHTML } from './contas.js';
 import { calcularUso } from '../cartao.js';
 import { agruparFaturas, linhaFatura } from '../faturas.js';
+import { linhaLocais, formTransferencia } from '../transferencias.js';
 
 const DICAS = [
   'Antes de investir no longo prazo, monte sua reserva de emergência: o recomendado costuma ser de 6 a 12 meses do seu custo de vida.',
@@ -39,13 +40,14 @@ export async function renderInicio(root, ctx) {
   root.innerHTML = `<main class="screen"><div class="loading">Carregando…</div></main>${tabbar('inicio')}`;
 
   const hoje = new Date();
-  const [lancs, metas, geral, proximos, aberto, cartoesDados] = await Promise.all([
+  const [lancs, metas, geral, proximos, aberto, cartoesDados, locais] = await Promise.all([
     data.lancamentosDoMes(hoje.getFullYear(), hoje.getMonth()),
     data.metas(),
     data.resumoGeral(),
     data.proximosVencimentos(7, 60).catch(() => []),
     data.totalEmAbertoAte(limitesMes(hoje.getFullYear(), hoje.getMonth()).fim).catch(() => null),
     data.dadosCartoes().catch(() => null),
+    data.saldosPorLocal(),
   ]);
   const usoCartoes = cartoesDados?.cartoes.length ? calcularUso(cartoesDados) : null;
   if (!ctx.alive()) return;
@@ -88,6 +90,7 @@ export async function renderInicio(root, ctx) {
         <button class="icon-btn ghost" type="button" id="olho" aria-label="${ocultar ? 'Mostrar valores' : 'Ocultar valores'}" style="margin:-12px -12px -12px 0">${icon(ocultar ? 'eyeOff' : 'eye', 18)}</button>
       </div>
       <div class="big-number${geral.saldo < 0 ? ' neg' : ''}">${ocultar ? '•••••' : `${esc(inteiro)}<span class="cents">${esc(cents)}</span>`}</div>
+      ${linhaLocais(locais, { mask })}
       <div class="divider"></div>
       <div class="month-balance">
         <span class="stat-label">Saldo do mês · ${mesAtual}</span>
@@ -133,6 +136,7 @@ export async function renderInicio(root, ctx) {
     </section>
   </main>${tabbar('inicio')}`;
 
+  root.querySelectorAll('[data-transferir]').forEach((b) => b.addEventListener('click', () => formTransferencia(() => renderInicio(root, ctx))));
   root.querySelectorAll('[data-fatura]').forEach((b) => b.addEventListener('click', () => {
     try { localStorage.setItem('bcinvest.gastos.aba', 'cartao'); } catch { /* ok */ }
     location.hash = '#/gastos';

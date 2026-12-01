@@ -69,6 +69,10 @@ export function opcoesCartao(cartoes, sel, forma) {
   return `${op('', 'Não informado', !sel && !forma)}${Object.entries(FORMAS).map(([k, n]) => op(k, n, !sel && forma === k)).join('')}${cartoes.length
     ? `<optgroup label="Cartão de crédito">${cartoes.map((c) => op(c.id, c.nome, c.id === sel)).join('')}</optgroup>` : ''}`;
 }
+// Receitas: onde o dinheiro entrou (conta/Pix ou espécie)
+export function opcoesRecebimento(forma) {
+  return `<option value="pix"${forma !== 'dinheiro' ? ' selected' : ''}>Pix / conta</option><option value="dinheiro"${forma === 'dinheiro' ? ' selected' : ''}>Dinheiro (espécie)</option>`;
+}
 // Valor do campo → { cartao_id, forma_pagamento }
 export function lerPagamento(v) {
   if (!v) return { cartao_id: null, forma_pagamento: null };
